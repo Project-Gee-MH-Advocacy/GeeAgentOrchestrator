@@ -16,29 +16,33 @@ control of the prepared guidance.
 
 ## 1. What happens after Send
 
-This is the Java integration design. The caller checks consent, access, catalogue mapping, readiness
-and budget before calling `run`. It sends only approved choices to the coordinator.
-The private DEV example uses a simulated model. The [website path](https://github.com/Project-Gee-MH-Advocacy/GeeTechnicalDocumentation/blob/main/README.md#amazon-bedrock-and-oracle)
-uses Python on Lambda and Amazon Bedrock.
+In the private Java DEV agent, `GeeAgentBusinessLogicImpl` connects a catalogue, a simulated drafter and
+a checker to this coordinator. The backend supplies the worker pool, deadline, cancellation signal and
+metrics observer. The caller checks access and the selection before passing approved codes to `run`.
+
+The [website source](https://github.com/Project-Gee-MH-Advocacy/GeeTechnicalDocumentation/blob/main/README.md#java-and-bash-migration)
+has a separate Java 21 gateway. It delegates Bedrock drafting to `gee-find-answer` and review to
+`gee-fact-check`. A passing DEV test establishes the behaviour of the coordinator with fictional inputs.
+Check the deployed revisions separately before attributing website behaviour to this library.
 
 ```mermaid
 flowchart TD
-    accTitle: One optional answer under a shared deadline
-    accDescr: The coordinator limits local retries and requires full evidence before returning a draft.
-    A["Count service start"] --> B{"Valid choices and time left?"}
-    B -->|Yes| C["Read approved passages"]
-    C -->|First transient read failure| R["Jitter within budget"]
+    accTitle: One attempt shares one deadline
+    accDescr: A local read can retry once. Drafting and verification run at most once. Every returned result closes the service attempt.
+    A["Count STARTED"] --> B{"Valid selection and time left?"}
+    B -->|Yes| C["Read current evidence"]
+    C -->|First transient error| R["Wait 5–15 ms if time permits"]
     R --> C
-    C -->|Current edition| D["Generate once"]
-    D -->|Valid citations| E["Check original passages"]
-    E -->|Complete support| F{"Still active?"}
-    F -->|Yes| G["Return checked draft"]
-    B -->|No| H["Withhold draft"]
-    C -->|Missing, stale or failed| H
-    D -->|Malformed or failed| H
-    E -->|Rejected or failed| H
+    C -->|Current edition| D["Draft once"]
+    D -->|Valid citations| E["Check against originals"]
+    E --> F{"Full proof and still active?"}
+    F -->|Yes| G["READY with draft and proof"]
+    B -->|No| H["Outcome without text"]
+    C -->|Stale or failed| H
+    D -->|Invalid or failed| H
+    E -->|Failed| H
     F -->|No| H
-    G --> J["Count one ending"]
+    G --> J["Count the first ending"]
     H --> J
 ```
 
@@ -47,9 +51,18 @@ flowchart TD
 [RequestBudget](src/main/java/com/projectgee/orchestration/RequestBudget.java) bounds queueing, reads, retry delay,
 generation and checking together. Cancellation and timeout apply at every stage.
 
-The private caller supplies the original catalogue, model client, [checker](https://github.com/Project-Gee-MH-Advocacy/GeeFactCheckerOracle)
-and [service counters](https://github.com/Project-Gee-MH-Advocacy/GeeAgentTelemetry). This module ships no client,
-credentials, patient data or live endpoints.
+### Who decides whether the draft can leave the service?
+
+| Boundary | Decision |
+| --- | --- |
+| Private `GeeRpcFormat` v1 | Does the decoded message match the expected schema? A valid audit may reject a claim. |
+| Private `GeeAgentBusinessLogicImpl` | Which prompt and cited originals should the reviewer see? It passes all retrieved evidence to [Oracle](https://github.com/Project-Gee-MH-Advocacy/GeeFactCheckerOracle). |
+| Oracle | Does the original edition support each claim, including numbers and conditions? |
+| This coordinator | Do the proof references cover exactly the citations, with time remaining and the request still active? |
+
+The caller maps events to [service counters](https://github.com/Project-Gee-MH-Advocacy/GeeAgentTelemetry).
+This library uses Java records and callbacks. Its standalone tests require no private packages,
+credentials or live endpoints.
 
 ## 2. Run the checks
 
