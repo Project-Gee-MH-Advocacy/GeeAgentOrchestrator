@@ -1,0 +1,225 @@
+package com.projectgee.orchestration;
+
+import com.projectgee.orchestration.AgentOrchestrator.Catalogue;
+import com.projectgee.orchestration.AgentOrchestrator.Checker;
+import com.projectgee.orchestration.AgentOrchestrator.Draft;
+import com.projectgee.orchestration.AgentOrchestrator.Event;
+import com.projectgee.orchestration.AgentOrchestrator.Generator;
+import com.projectgee.orchestration.AgentOrchestrator.Passage;
+import com.projectgee.orchestration.AgentOrchestrator.Result;
+import com.projectgee.orchestration.AgentOrchestrator.Selection;
+import com.projectgee.orchestration.AgentOrchestrator.TransientCatalogueException;
+import com.projectgee.orchestration.AgentOrchestrator.Verdict;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+
+public final class OrchestrationTest {
+    private static final Selection CHOICE = new Selection(1, List.of(7), "plain", "may.1");
+    private static final Duration BUDGET = Duration.ofSeconds(5);
+    private static final String FACT = "The Blue Room opens by appointment only.";
+    private static final Passage GUIDE = new Passage("GUIDE:1", "may.1", FACT);
+    private static final List<Passage> EVIDENCE = List.of(GUIDE);
+    private static final Draft DRAFT = new Draft(List.of(FACT), "How can I book?", List.of("GUIDE"));
+    private static final Verdict PASS = new Verdict(true, 1, 1, List.of(GUIDE.id()));
+
+    private final ExecutorService workers = AgentOrchestrator.newWorkers(1);
+    private final List<Event> events = new ArrayList<>();
+    private final AtomicLong ticks = new AtomicLong();
+    private final Catalogue catalogue = (s, d) -> EVIDENCE;
+    private final Generator generator = (s, e, d) -> DRAFT;
+    private final Checker checker = (s, e, a, d) -> PASS;
+
+    public static void main(String[] args) throws Exception {
+        OrchestrationTest suite = new OrchestrationTest();
+        try {
+            suite.sharedDeadline();
+            suite.boundaries();
+            suite.retryPolicy();
+            suite.metricsFailure();
+            suite.blockedWork(false);
+            suite.blockedWork(true);
+            suite.interruption();
+            suite.overload();
+        } finally {
+            suite.workers.shutdownNow();
+            check(suite.workers.awaitTermination(5, TimeUnit.SECONDS), "worker leaked");
+        }
+        System.out.println("GeeAgentOrchestrator checks passed");
+    }
+
+    private AgentOrchestrator service(Catalogue lookup, Generator generate, Checker verify) {
+        return new AgentOrchestrator(workers, lookup, generate, verify, events::add, ticks::get);
+    }
+
+    private void sharedDeadline() {
+        var runner = service((selection, time) -> {
+            check(time.equals(BUDGET), "initial budget");
+            ticks.addAndGet(TimeUnit.SECONDS.toNanos(1));
+            return EVIDENCE;
+        }, (selection, evidence, time) -> {
+            check(time.equals(Duration.ofSeconds(4)), "generation budget");
+            ticks.addAndGet(TimeUnit.SECONDS.toNanos(1));
+            return DRAFT;
+        }, (selection, evidence, draft, time) -> {
+            check(time.equals(Duration.ofSeconds(3)), "audit budget");
+            check(evidence.equals(EVIDENCE) && draft.equals(DRAFT), "audit input");
+            return PASS;
+        });
+        expect(runner.run(CHOICE, BUDGET, () -> false), Event.READY);
+        expect(runner.run(CHOICE, Duration.ZERO, () -> false), Event.TIMED_OUT);
+        expect(runner.run(CHOICE, BUDGET, () -> true), Event.CANCELLED);
+    }
+
+    private void boundaries() {
+        Generator forbidden = (s, e, d) -> { throw new AssertionError("unexpected generation"); };
+        Checker noAudit = (s, e, a, d) -> { throw new AssertionError("unexpected audit"); };
+        var invalid = service((s, d) -> { throw new AssertionError("unexpected lookup"); }, forbidden, noAudit);
+        for (Selection bad : List.of(
+                new Selection(0, List.of(1, 1), "plain", "may.1"),
+                new Selection(9, List.of(1), "plain", "may.1"),
+                new Selection(1, List.of(), "plain", "may.1"),
+                new Selection(1, List.of(1), "unknown", "may.1"))) {
+            expect(invalid.run(bad, BUDGET, () -> false), Event.UNAVAILABLE);
+        }
+        for (List<Passage> bad : List.of(List.<Passage>of(), List.of(GUIDE, GUIDE),
+                List.of(new Passage("GUIDE:1", "old", FACT)), List.of(new Passage("GUIDE", "may.1", FACT)))) {
+            expect(service((s, d) -> bad, forbidden, noAudit).run(CHOICE, BUDGET, () -> false), Event.UNAVAILABLE);
+        }
+        for (List<String> bad : List.of(List.<String>of(), List.of("OTHER"), List.of("GUIDE", "GUIDE"))) {
+            var runner = service(catalogue, (s, e, d) -> new Draft(DRAFT.segments(), DRAFT.ask(), bad), noAudit);
+            expect(runner.run(CHOICE, BUDGET, () -> false), Event.UNAVAILABLE);
+        }
+        for (Verdict bad : List.of(new Verdict(false, 1, 1, List.of(GUIDE.id())),
+                new Verdict(true, 1, 2, List.of(GUIDE.id())), new Verdict(true, 1, 1, List.of("GUIDE:9")),
+                new Verdict(true, 0, 0, List.of()))) {
+            var runner = service(catalogue, generator, (s, e, a, d) -> bad);
+            expect(runner.run(CHOICE, BUDGET, () -> false), Event.UNAVAILABLE);
+        }
+    }
+
+    private void retryPolicy() {
+        AtomicInteger lookups = new AtomicInteger();
+        var runner = service((s, d) -> {
+            if (lookups.getAndIncrement() == 0) {
+                throw new TransientCatalogueException();
+            }
+            return EVIDENCE;
+        }, generator, checker);
+        expect(runner.run(CHOICE, BUDGET, () -> false), Event.READY);
+        check(lookups.get() == 2, "one transient retry");
+        lookups.set(0);
+        var offline = service((s, d) -> {
+            lookups.incrementAndGet();
+            throw new TransientCatalogueException();
+        }, generator, checker);
+        expect(offline.run(CHOICE, BUDGET, () -> false), Event.UNAVAILABLE);
+        check(lookups.get() == 2, "bounded retry");
+        expect(offline.run(CHOICE, Duration.ofMillis(1), () -> false), Event.UNAVAILABLE);
+        check(lookups.get() == 3, "backoff would exceed budget");
+        var external = new AtomicInteger();
+        var failed = service(catalogue, (s, e, d) -> {
+            external.incrementAndGet();
+            throw new TransientCatalogueException();
+        }, checker);
+        expect(failed.run(CHOICE, BUDGET, () -> false), Event.UNAVAILABLE);
+        var timedOut = service(catalogue, generator, (s, e, a, d) -> {
+            external.incrementAndGet();
+            throw new TimeoutException();
+        });
+        expect(timedOut.run(CHOICE, BUDGET, () -> false), Event.TIMED_OUT);
+        check(external.get() == 2, "generation and audit may each run only once");
+    }
+
+    private void metricsFailure() {
+        var runner = new AgentOrchestrator(workers, catalogue, generator, checker, event -> {
+            events.add(event);
+            throw new IllegalStateException();
+        });
+        expect(runner.run(CHOICE, BUDGET, () -> false), Event.READY);
+    }
+
+    private void blockedWork(boolean cancel) throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicBoolean cancelled = new AtomicBoolean();
+        AtomicBoolean checked = new AtomicBoolean();
+        var runner = service(catalogue, (s, e, d) -> {
+            entered.countDown();
+            try {
+                release.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {
+                // Simulate a dependency that still returns an answer after interruption.
+            }
+            return DRAFT;
+        }, (s, e, a, d) -> {
+            checked.set(true);
+            return PASS;
+        });
+        ExecutorService caller = Executors.newSingleThreadExecutor();
+        try {
+            var pending = caller.submit(() -> runner.run(CHOICE, BUDGET, cancelled::get));
+            check(entered.await(5, TimeUnit.SECONDS), "generation never started");
+            if (cancel) {
+                cancelled.set(true);
+            } else {
+                ticks.addAndGet(BUDGET.toNanos());
+            }
+            expect(pending.get(3, TimeUnit.SECONDS), cancel ? Event.CANCELLED : Event.TIMED_OUT);
+        } finally {
+            release.countDown();
+            caller.shutdownNow();
+        }
+        workers.submit(() -> {}).get(5, TimeUnit.SECONDS);
+        check(!checked.get() && events.isEmpty(), "late generation triggered more work");
+    }
+
+    private void interruption() {
+        Thread.currentThread().interrupt();
+        Result stopped = service(catalogue, generator, checker).run(CHOICE, BUDGET, () -> false);
+        check(Thread.interrupted(), "lost caller interruption");
+        expect(stopped, Event.INTERRUPTED);
+    }
+
+    private void overload() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        var first = workers.submit(() -> {
+            entered.countDown();
+            return release.await(5, TimeUnit.SECONDS);
+        });
+        try {
+            check(entered.await(5, TimeUnit.SECONDS), "pool never started");
+            workers.submit(() -> {});
+            expect(service(catalogue, generator, checker).run(CHOICE, BUDGET, () -> false), Event.UNAVAILABLE);
+        } finally {
+            release.countDown();
+        }
+        check(first.get(5, TimeUnit.SECONDS), "pool remained saturated");
+    }
+
+    private void expect(Result result, Event expected) {
+        check(result.outcome() == expected, "wrong outcome for " + expected);
+        check(events.equals(List.of(Event.STARTED, expected)), "incorrect service counters");
+        events.clear();
+        if (expected == Event.READY) {
+            check(DRAFT.equals(result.draft()) && PASS.equals(result.verdict()), "answer changed");
+        } else {
+            check(result.draft() == null && result.verdict() == null, "withheld content leaked");
+        }
+    }
+
+    private static void check(boolean condition, String reason) {
+        if (!condition) {
+            throw new AssertionError(reason);
+        }
+    }
+}
