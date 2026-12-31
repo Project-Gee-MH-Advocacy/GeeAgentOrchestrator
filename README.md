@@ -60,6 +60,12 @@ The draft preserves the appointment condition and cites `GUIDE`. One verified cl
 returns `READY`. Substitute `GUIDE:9` in the verdict and the coordinator returns `UNAVAILABLE` with no draft.
 See `sharedDeadline` and `boundaries` in the suite.
 
+**Two sources.** In `proofMustMatchCitations`, a draft cites `HOURS` and `GUIDE`. Proof from `GUIDE:1` and
+`HOURS:1` passes in either order. Replacing `HOURS:1` with `GUIDE:2` leaves the hours claim without its cited
+source, even when the checker reports two supported claims out of two. Adding uncited `MAP:1` also withholds
+the reply. This test simulates an inconsistent checker to exercise the coordinator's source matching.
+The Oracle still owns the check that each passage supports the wording of its claim.
+
 ## 3. Java contract
 
 The public types are nested under `com.projectgee.orchestration.AgentOrchestrator`. Use a bounded worker pool

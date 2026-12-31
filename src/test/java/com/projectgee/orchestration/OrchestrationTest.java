@@ -47,6 +47,7 @@ public final class OrchestrationTest {
             suite.sharedDeadline();
             suite.workerFailureAtCompletion();
             suite.boundaries();
+            suite.proofMustMatchCitations();
             suite.retryPolicy();
             suite.metricsFailure();
             suite.blockedWork(false);
@@ -142,6 +143,34 @@ public final class OrchestrationTest {
                 new Verdict(true, 1, 2, List.of(GUIDE.id())), new Verdict(true, 1, 1, List.of("GUIDE:9")),
                 new Verdict(true, 0, 0, List.of()))) {
             var runner = service(catalogue, generator, (s, e, a, d) -> bad);
+            expect(runner.run(CHOICE, BUDGET, () -> false), Event.UNAVAILABLE);
+        }
+    }
+
+    private void proofMustMatchCitations() {
+        var entrance = new Passage("GUIDE:2", CHOICE.edition(), "Use the north entrance.");
+        var hours = new Passage("HOURS:1", CHOICE.edition(), "The Blue Room opens on Saturdays.");
+        var map = new Passage("MAP:1", CHOICE.edition(), "The Blue Room is upstairs.");
+        var originals = List.of(GUIDE, entrance, hours, map);
+        var draft = new Draft(List.of(FACT, hours.text()), DRAFT.ask(), List.of("HOURS", "GUIDE"));
+        Catalogue lookup = (selection, time) -> originals;
+        Generator generate = (selection, evidence, time) -> draft;
+
+        // Citation order need not match the order in which claims are verified.
+        var proof = new Verdict(true, 2, 2, List.of(GUIDE.id(), hours.id()));
+        var valid = service(lookup, generate, (s, e, a, d) -> proof);
+        Result answer = valid.run(CHOICE, BUDGET, () -> false);
+        check(answer.equals(new Result(Event.READY, draft, proof)), "lost valid multi-source answer");
+        check(events.equals(List.of(Event.STARTED, Event.READY)), "incorrect multi-source counters");
+        events.clear();
+
+        // Each ID exists in the original edition. Even unanimous counts cannot excuse a missing
+        // cited source, a substituted source or an extra source the reader would never see.
+        for (List<String> mismatched : List.of(List.of(GUIDE.id(), entrance.id()),
+                List.of(GUIDE.id(), map.id()), List.of(GUIDE.id(), hours.id(), map.id()))) {
+            int count = mismatched.size();
+            Checker inconsistent = (s, e, a, d) -> new Verdict(true, count, count, mismatched);
+            var runner = service(lookup, generate, inconsistent);
             expect(runner.run(CHOICE, BUDGET, () -> false), Event.UNAVAILABLE);
         }
     }
