@@ -1,5 +1,9 @@
 # GeeAgentOrchestrator
 
+**Local verification** · GitHub Actions is disabled across all 12 Project Gee repositories.
+Run `bash scripts/test.sh` with JDK 17.
+Include your revision, commands and results in the review. Keep Actions disabled until the owner explicitly resumes it.
+
 GeeAgentOrchestrator coordinates one confirmed Ask Gee request in Java 17. It returns a draft only after a
 checker accepts the evidence for all factual claims. Every other result leaves the reader with prepared guidance.
 
