@@ -10,12 +10,17 @@ for tool in javac java mktemp; do
 done
 cd "$(dirname "$0")/.."
 release=$(<.java-version)
-javac -version
+compiler=$(javac -version)
+[[ $compiler == "javac $release" || $compiler == "javac $release."* ]] || {
+  printf 'Use JDK %s (found %s)\n' "$release" "$compiler" >&2
+  exit 1
+}
+printf '%s\n' "$compiler"
 classes=$(mktemp -d "${TMPDIR:-/tmp}/gee-orchestration.XXXXXXXX")
 trap 'rm -rf -- "$classes"' EXIT
 sources=(
   src/main/java/com/projectgee/orchestration/*.java
   src/test/java/com/projectgee/orchestration/*.java
 )
-javac --release "$release" -encoding UTF-8 -Xlint:all -Werror -d "$classes" "${sources[@]}"
+javac --source "$release" --target "$release" -encoding UTF-8 -Xlint:all -Werror -d "$classes" "${sources[@]}"
 java -ea -cp "$classes" com.projectgee.orchestration.OrchestrationTest

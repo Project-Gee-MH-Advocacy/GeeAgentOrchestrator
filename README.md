@@ -1,10 +1,10 @@
 # GeeAgentOrchestrator
 
-**Local verification** · GitHub Actions is disabled across all 12 Project Gee repositories.
-Run `bash scripts/test.sh` with JDK 17.
+**Local verification** · GitHub Actions is disabled for Project Gee.
+Run `bash scripts/test.sh` with JDK 21.
 Include your revision, commands and results in the review. Keep Actions disabled until the owner explicitly resumes it.
 
-GeeAgentOrchestrator coordinates one confirmed Ask Gee request in Java 17. It returns a draft only after a
+GeeAgentOrchestrator coordinates one confirmed Ask Gee request in Java 21. It returns a draft only after a
 checker accepts the evidence for all factual claims. Every other result leaves the reader with prepared guidance.
 
 [Run the checks](#2-run-the-checks) · [Java contract](#3-java-contract) ·
@@ -47,7 +47,7 @@ credentials, patient data or live endpoints.
 
 ## 2. Run the checks
 
-From the repository root, use Bash and a JDK that supports the Java 17 release targeted by
+From the repository root, use Bash and JDK 21 as specified in
 [.java-version](.java-version). The [test wrapper](scripts/test.sh) compiles with warnings treated as errors,
 uses a temporary output directory and removes it on exit. No network or cloud account is needed.
 
