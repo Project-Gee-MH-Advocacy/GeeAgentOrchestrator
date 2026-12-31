@@ -46,6 +46,13 @@ final class RequestBudget {
             long wait = Math.min(POLL_NANOS, remaining().toNanos());
             try {
                 return task.get(wait, TimeUnit.NANOSECONDS);
+            } catch (ExecutionException failure) {
+                // A worker can fail between the pre-poll check and completion.
+                // Preserve fatal errors, but let caller state win over a late adapter failure.
+                if (!(failure.getCause() instanceof Error)) {
+                    remaining();
+                }
+                throw failure;
             } catch (TimeoutException pollElapsed) {
                 // Recheck cancellation and the original deadline even if an adapter is blocked.
             }

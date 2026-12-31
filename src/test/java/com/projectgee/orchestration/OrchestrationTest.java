@@ -13,7 +13,10 @@ import com.projectgee.orchestration.AgentOrchestrator.Verdict;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -42,6 +45,7 @@ public final class OrchestrationTest {
         OrchestrationTest suite = new OrchestrationTest();
         try {
             suite.sharedDeadline();
+            suite.workerFailureAtCompletion();
             suite.boundaries();
             suite.retryPolicy();
             suite.metricsFailure();
@@ -77,6 +81,42 @@ public final class OrchestrationTest {
         expect(runner.run(CHOICE, BUDGET, () -> false), Event.READY);
         expect(runner.run(CHOICE, Duration.ZERO, () -> false), Event.TIMED_OUT);
         expect(runner.run(CHOICE, BUDGET, () -> true), Event.CANCELLED);
+    }
+
+    private void workerFailureAtCompletion() throws Exception {
+        AtomicBoolean cancelled = new AtomicBoolean();
+        var clock = new RequestBudget(ticks.get(), BUDGET, ticks::get, cancelled::get);
+        try {
+            clock.await(failureDuringPoll(() -> ticks.addAndGet(BUDGET.toNanos())));
+            throw new AssertionError("missed deadline");
+        } catch (TimeoutException expected) {
+            // The adapter failed exactly at the deadline.
+        }
+        clock = new RequestBudget(ticks.get(), BUDGET, ticks::get, cancelled::get);
+        try {
+            clock.await(failureDuringPoll(() -> cancelled.set(true)));
+            throw new AssertionError("missed cancellation");
+        } catch (CancellationException expected) {
+            // Cancellation became visible before retrieval of the failed result.
+        }
+        clock = new RequestBudget(ticks.get(), BUDGET, ticks::get, () -> false);
+        try {
+            clock.await(failureDuringPoll(() -> Thread.currentThread().interrupt()));
+            throw new AssertionError("missed interruption");
+        } catch (InterruptedException expected) {
+            check(Thread.interrupted(), "caller interrupt flag lost");
+        }
+    }
+
+    // Inject a state change after the initial poll check, without a scheduling race.
+    private static CompletableFuture<Result> failureDuringPoll(Runnable change) {
+        return new CompletableFuture<Result>() {
+            @Override
+            public Result get(long timeout, TimeUnit unit) throws ExecutionException {
+                change.run();
+                throw new ExecutionException(new IllegalStateException("adapter failed"));
+            }
+        };
     }
 
     private void boundaries() {

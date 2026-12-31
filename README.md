@@ -81,6 +81,9 @@ the verdict shape and evidence references. A caller must still reject a result f
 
 ## 4. Failure and recovery
 
+If a worker fails during a poll, the caller checks for interruption, cancellation and an expired deadline
+in that order before classifying the adapter failure. Fatal JVM errors still propagate.
+
 | Result        | Cause                                                                       | Caller action                                                         |
 | ------------- | --------------------------------------------------------------------------- | --------------------------------------------------------------------- |
 | `READY`       | The accepted verdict covers all citations.                                  | Deliver the draft and proof only to the current request.              |
