@@ -1,19 +1,25 @@
 # GeeAgentOrchestrator
 
-**Local verification** · GitHub Actions is disabled for Project Gee.
-Run `bash scripts/test.sh` with JDK 21.
-Include your revision, commands and results in the review. Keep Actions disabled until the owner explicitly resumes it.
+[ProjectGee.com](https://projectgee.com/) · [How Gee works](https://projectgee.com/rights/how-it-works) · [Technical documentation](https://github.com/Project-Gee-MH-Advocacy/GeeTechnicalDocumentation#readme) · [Request flow](https://github.com/Project-Gee-MH-Advocacy/GeeTechnicalDocumentation/blob/main/README.md#request-flow)
 
-GeeAgentOrchestrator coordinates one confirmed Ask Gee request in Java 21. It returns a draft only after a
-checker accepts the evidence for all factual claims. Every other result leaves the reader with prepared guidance.
+Run one Java 21 answer attempt under a single deadline. The orchestrator coordinates retrieval, drafting
+and verification. Only `READY` includes a draft and verdict. Every other outcome leaves the caller in
+control of the prepared guidance.
 
 [Run the checks](#2-run-the-checks) · [Java contract](#3-java-contract) ·
 [Failure and recovery](#4-failure-and-recovery) · [Engineering standards](https://github.com/Project-Gee-MH-Advocacy/GeeTechnicalDocumentation/blob/main/standards/engineering.md)
 
+> **Local verification** · Run `bash scripts/test.sh` with JDK 21.
+>
+> GitHub Actions is paused. Record the revision, commands and results in your review.
+> Keep Actions disabled until the owner explicitly resumes it.
+
 ## 1. What happens after Send
 
-The private application verifies consent, access, catalogue mapping, service readiness and budget before calling
-`run`. The browser keeps the original question. Only approved public choices enter this coordinator.
+This is the Java integration design. The caller checks consent, access, catalogue mapping, readiness
+and budget before calling `run`. It sends only approved choices to the coordinator.
+The private DEV example uses a simulated model. The [website path](https://github.com/Project-Gee-MH-Advocacy/GeeTechnicalDocumentation/blob/main/README.md#amazon-bedrock-and-oracle)
+uses Python on Lambda and Amazon Bedrock.
 
 ```mermaid
 flowchart TD
