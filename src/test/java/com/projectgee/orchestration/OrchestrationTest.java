@@ -47,6 +47,8 @@ public final class OrchestrationTest {
             suite.sharedDeadline();
             suite.workerFailureAtCompletion();
             suite.boundaries();
+            suite.adapterFailures();
+            contractLimits();
             suite.proofMustMatchCitations();
             suite.retryPolicy();
             suite.metricsFailure();
@@ -144,6 +146,82 @@ public final class OrchestrationTest {
                 new Verdict(true, 0, 0, List.of()))) {
             var runner = service(catalogue, generator, (s, e, a, d) -> bad);
             expect(runner.run(CHOICE, BUDGET, () -> false), Event.UNAVAILABLE);
+        }
+    }
+
+    private void adapterFailures() throws Exception {
+        try {
+            new RequestBudget(1, BUDGET, () -> 0, () -> false).remaining();
+            throw new AssertionError("backwards time accepted");
+        } catch (TimeoutException expected) {
+            // A clock correction cannot extend the budget.
+        }
+        var interrupted = service((s, d) -> { throw new InterruptedException(); }, generator, checker);
+        expect(interrupted.run(CHOICE, BUDGET, () -> false), Event.INTERRUPTED);
+        check(!Thread.currentThread().isInterrupted(), "worker interrupted the caller");
+        var fatal = new AssertionError("worker failure");
+        var broken = service((s, d) -> { throw fatal; }, generator, checker);
+        try {
+            broken.run(CHOICE, BUDGET, () -> false);
+            throw new AssertionError("fatal error swallowed");
+        } catch (AssertionError error) {
+            check(error == fatal, "wrong error");
+            check(events.equals(List.of(Event.STARTED)), "false ending reported");
+            events.clear();
+        }
+        var cause = new IllegalStateException();
+        check(new TransientCatalogueException(cause).getCause() == cause, "cause lost");
+    }
+
+    private static void contractLimits() {
+        check(!Contracts.valid(null), "missing selection");
+        for (var invalid : List.of(
+                new Selection(-1, List.of(1), "plain", "v1"),
+                new Selection(1, List.of(-1), "plain", "v1"),
+                new Selection(1, List.of(10000), "plain", "v1"),
+                new Selection(1, List.of(1,2,3,4,5,6,7,8,9), "plain", "v1"),
+                new Selection(1, List.of(1), null, "v1"),
+                new Selection(1, List.of(1), "plain", null),
+                new Selection(1, List.of(1), "plain", "-bad"))) {
+            check(!Contracts.valid(invalid), "bad selection accepted");
+        }
+        check(Contracts.valid(new Selection(8, List.of(0, 9999), "plain", "v1")), "inclusive limits");
+        var sources = java.util.stream.IntStream.range(0, 8)
+                .mapToObj(i -> new Passage("S" + i + ":1", CHOICE.edition(), FACT)).toList();
+        check(Contracts.matches(CHOICE, sources.subList(0, 7)), "seven sources rejected");
+        check(!Contracts.matches(CHOICE, sources), "eight sources accepted");
+        check(!Contracts.matches(CHOICE, java.util.Collections.nCopies(129, GUIDE)), "oversize evidence");
+        check(!Contracts.matches(CHOICE, List.of(new Passage(null, CHOICE.edition(), FACT))), "no id");
+        for (String bad : new String[] {null, " ", "x".repeat(721)}) {
+            check(!Contracts.matches(CHOICE, List.of(new Passage(GUIDE.id(), CHOICE.edition(), bad))), "bad text");
+        }
+        check(!Contracts.cites(null, EVIDENCE), "no draft");
+        for (List<String> invalid : List.of(List.<String>of(), java.util.Collections.nCopies(13, FACT),
+                List.of(" "), List.of("x".repeat(579), "x"))) {
+            check(!Contracts.cites(new Draft(invalid, DRAFT.ask(), DRAFT.citations()), EVIDENCE), "bad segments");
+        }
+        for (String ask : List.of(" ", "No question")) {
+            check(!Contracts.cites(new Draft(DRAFT.segments(), ask, DRAFT.citations()), EVIDENCE), "bad ask");
+        }
+        check(!Contracts.covers(null, DRAFT, EVIDENCE), "no verdict");
+        for (var invalid : List.of(new Verdict(true, 13, 13, PASS.passageIds()),
+                new Verdict(true, 1, 1, List.of()), new Verdict(true, 1, 1, List.of("GUIDE:1", "GUIDE:2")))) {
+            check(!Contracts.covers(invalid, DRAFT, EVIDENCE), "bad proof");
+        }
+        rejectResult(Event.STARTED, null, null);
+        rejectResult(Event.READY, null, PASS);
+        rejectResult(Event.READY, DRAFT, null);
+        rejectResult(Event.READY, DRAFT, new Verdict(false, 0, 1, List.of()));
+        rejectResult(Event.CANCELLED, DRAFT, null);
+        rejectResult(Event.UNAVAILABLE, null, PASS);
+    }
+
+    private static void rejectResult(Event outcome, Draft draft, Verdict verdict) {
+        try {
+            new Result(outcome, draft, verdict);
+            throw new AssertionError("invalid result accepted");
+        } catch (IllegalArgumentException expected) {
+            check("Invalid result shape".equals(expected.getMessage()), "unexpected rejection");
         }
     }
 
