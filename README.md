@@ -57,8 +57,8 @@ generation and checking together. Cancellation and timeout apply at every stage.
 | Boundary | Decision |
 | --- | --- |
 | Private `GeeRpcFormat` v1 | Does the decoded message match the expected schema? A valid audit may reject a claim. |
-| Private `GeeAgentBusinessLogicImpl` | Which prompt and cited originals should the reviewer see? It passes all retrieved evidence to [Oracle](https://github.com/Project-Gee-MH-Advocacy/GeeFactCheckerOracle). |
-| Oracle | Does the original edition support each claim, including numbers and conditions? |
+| Private `GeeAgentBusinessLogicImpl` | Which prompt and cited originals should the reviewer see? It passes all retrieved evidence to the Fact Checker. |
+| [Fact Checker](https://github.com/Project-Gee-MH-Advocacy/GeeAgentFactChecker) | Does the original edition support each claim, including numbers and conditions? |
 | This coordinator | Do the proof references cover exactly the citations, with time remaining and the request still active? |
 
 The caller maps events to [service counters](https://github.com/Project-Gee-MH-Advocacy/GeeAgentTelemetry).
@@ -88,7 +88,7 @@ See `sharedDeadline` and `boundaries` in the suite.
 `HOURS:1` passes in either order. Replacing `HOURS:1` with `GUIDE:2` leaves the hours claim without its cited
 source, even when the checker reports two supported claims out of two. Adding uncited `MAP:1` also withholds
 the reply. This test simulates an inconsistent checker to exercise the coordinator's source matching.
-The Oracle still owns the check that each passage supports the wording of its claim.
+The Fact Checker verifies that each passage supports the wording of its claim.
 
 ## 3. Java contract
 
