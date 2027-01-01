@@ -48,6 +48,7 @@ public final class OrchestrationTest {
         try {
             suite.sharedDeadline();
             suite.stageMeasurements();
+            sealedTimingIgnoresLateStart();
             suite.workerFailureAtCompletion();
             suite.boundaries();
             suite.adapterFailures();
@@ -120,6 +121,11 @@ public final class OrchestrationTest {
         check(samples.size() == 3 && samples.getLast().equals(
                 new Measurement(Stage.DRAFT, StageResult.INVALID, 0)), "bad draft");
         samples.clear();
+        expect(measured(catalogue, generator, (s, e, a, d) -> null, samples)
+                .run(CHOICE, BUDGET, () -> false), Event.UNAVAILABLE);
+        check(samples.size() == 4 && samples.getLast().equals(
+                new Measurement(Stage.CHECK, StageResult.INVALID, 0)), "absent verdict");
+        samples.clear();
         var late = measured(catalogue, (s, e, d) -> {
             ticks.addAndGet(d.toNanos());
             return DRAFT;
@@ -140,6 +146,26 @@ public final class OrchestrationTest {
             check(samples.size() == 4 && samples.getLast().equals(
                     new Measurement(Stage.CHECK, result, 0)), "checker classification");
         }
+    }
+
+    private static void sealedTimingIgnoresLateStart() {
+        var clock = new AtomicLong();
+        var timing = new StageTiming(clock::get);
+        timing.begin(Stage.WORKER);
+        clock.set(30);
+        timing.seal();
+        clock.set(50);
+        timing.begin(Stage.LOOKUP);
+        timing.end(StageResult.OK);
+        var samples = new ArrayList<Measurement>();
+        timing.report(Event.CANCELLED, new AgentOrchestrator.Metrics() {
+            @Override public void emit(Event event) { throw new AssertionError(event); }
+            @Override public void measure(Stage stage, StageResult result, long nanos) {
+                samples.add(new Measurement(stage, result, nanos));
+            }
+        });
+        check(samples.equals(List.of(new Measurement(Stage.WORKER, StageResult.STOPPED, 30))),
+                "late start changed the cancelled stage");
     }
 
     private void sharedDeadline() {
