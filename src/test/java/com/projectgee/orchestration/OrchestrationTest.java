@@ -8,6 +8,8 @@ import com.projectgee.orchestration.AgentOrchestrator.Generator;
 import com.projectgee.orchestration.AgentOrchestrator.Passage;
 import com.projectgee.orchestration.AgentOrchestrator.Result;
 import com.projectgee.orchestration.AgentOrchestrator.Selection;
+import com.projectgee.orchestration.AgentOrchestrator.Stage;
+import com.projectgee.orchestration.AgentOrchestrator.StageResult;
 import com.projectgee.orchestration.AgentOrchestrator.TransientCatalogueException;
 import com.projectgee.orchestration.AgentOrchestrator.Verdict;
 import java.time.Duration;
@@ -45,6 +47,7 @@ public final class OrchestrationTest {
         OrchestrationTest suite = new OrchestrationTest();
         try {
             suite.sharedDeadline();
+            suite.stageMeasurements();
             suite.workerFailureAtCompletion();
             suite.boundaries();
             suite.adapterFailures();
@@ -65,6 +68,78 @@ public final class OrchestrationTest {
 
     private AgentOrchestrator service(Catalogue lookup, Generator generate, Checker verify) {
         return new AgentOrchestrator(workers, lookup, generate, verify, events::add, ticks::get);
+    }
+
+    private record Measurement(Stage stage, StageResult result, long nanos) {}
+
+    private AgentOrchestrator measured(Catalogue lookup, Generator generate, Checker verify,
+                                       List<Measurement> samples) {
+        var observer = new AgentOrchestrator.Metrics() {
+            @Override public void emit(Event event) { events.add(event); }
+
+            @Override public void measure(Stage stage, StageResult result, long nanos) {
+                check(events.equals(List.of(Event.STARTED)), "measurement after ending");
+                samples.add(new Measurement(stage, result, nanos));
+                if (stage == Stage.WORKER) throw new IllegalStateException("observer failed");
+            }
+        };
+        return new AgentOrchestrator(workers, lookup, generate, verify, observer, ticks::get);
+    }
+
+    private void stageMeasurements() {
+        var samples = new ArrayList<Measurement>();
+        var reads = new AtomicInteger();
+        var runner = measured((s, d) -> {
+            ticks.addAndGet(11);
+            if (reads.incrementAndGet() == 1) throw new TransientCatalogueException();
+            return EVIDENCE;
+        }, (s, e, d) -> {
+            ticks.addAndGet(17);
+            return DRAFT;
+        }, (s, e, a, d) -> {
+            ticks.addAndGet(23);
+            return PASS;
+        }, samples);
+        expect(runner.run(CHOICE, BUDGET, () -> false), Event.READY);
+        check(samples.equals(List.of(
+                new Measurement(Stage.WORKER, StageResult.OK, 0),
+                new Measurement(Stage.LOOKUP, StageResult.FAILED, 11),
+                new Measurement(Stage.RETRY, StageResult.OK, 11),
+                new Measurement(Stage.DRAFT, StageResult.OK, 17),
+                new Measurement(Stage.CHECK, StageResult.OK, 23))), "retry or timing drift");
+        samples.clear();
+        expect(runner.run(CHOICE, BUDGET, () -> true), Event.CANCELLED);
+        check(samples.isEmpty(), "no work before dispatch");
+        expect(measured((s, d) -> List.of(), generator, checker, samples)
+                .run(CHOICE, BUDGET, () -> false), Event.UNAVAILABLE);
+        check(samples.size() == 2 && samples.getLast().equals(
+                new Measurement(Stage.LOOKUP, StageResult.INVALID, 0)), "missing evidence");
+        samples.clear();
+        expect(measured(catalogue, (s, e, d) -> null, checker, samples)
+                .run(CHOICE, BUDGET, () -> false), Event.UNAVAILABLE);
+        check(samples.size() == 3 && samples.getLast().equals(
+                new Measurement(Stage.DRAFT, StageResult.INVALID, 0)), "bad draft");
+        samples.clear();
+        var late = measured(catalogue, (s, e, d) -> {
+            ticks.addAndGet(d.toNanos());
+            return DRAFT;
+        }, checker, samples);
+        expect(late.run(CHOICE, BUDGET, () -> false), Event.TIMED_OUT);
+        check(samples.size() == 3 && samples.getLast().equals(
+                new Measurement(Stage.DRAFT, StageResult.TIMED_OUT, BUDGET.toNanos())), "deadline at return");
+        for (var result : List.of(StageResult.INVALID, StageResult.REJECTED, StageResult.FAILED,
+                StageResult.TIMED_OUT)) {
+            samples.clear();
+            var review = measured(catalogue, generator, (s, e, a, d) -> {
+                if (result == StageResult.FAILED) throw new IllegalStateException();
+                if (result == StageResult.TIMED_OUT) throw new TimeoutException();
+                return new Verdict(result != StageResult.REJECTED, 0, 1, List.of());
+            }, samples);
+            expect(review.run(CHOICE, BUDGET, () -> false),
+                    result == StageResult.TIMED_OUT ? Event.TIMED_OUT : Event.UNAVAILABLE);
+            check(samples.size() == 4 && samples.getLast().equals(
+                    new Measurement(Stage.CHECK, result, 0)), "checker classification");
+        }
     }
 
     private void sharedDeadline() {
@@ -299,7 +374,8 @@ public final class OrchestrationTest {
         CountDownLatch release = new CountDownLatch(1);
         AtomicBoolean cancelled = new AtomicBoolean();
         AtomicBoolean checked = new AtomicBoolean();
-        var runner = service(catalogue, (s, e, d) -> {
+        var samples = new ArrayList<Measurement>();
+        var runner = measured(catalogue, (s, e, d) -> {
             entered.countDown();
             try {
                 release.await(5, TimeUnit.SECONDS);
@@ -310,7 +386,7 @@ public final class OrchestrationTest {
         }, (s, e, a, d) -> {
             checked.set(true);
             return PASS;
-        });
+        }, samples);
         ExecutorService caller = Executors.newSingleThreadExecutor();
         try {
             var pending = caller.submit(() -> runner.run(CHOICE, BUDGET, cancelled::get));
@@ -327,6 +403,9 @@ public final class OrchestrationTest {
         }
         workers.submit(() -> {}).get(5, TimeUnit.SECONDS);
         check(!checked.get() && events.isEmpty(), "late generation triggered more work");
+        check(samples.size() == 3 && samples.getLast().equals(new Measurement(Stage.DRAFT,
+                cancel ? StageResult.STOPPED : StageResult.TIMED_OUT, cancel ? 0 : BUDGET.toNanos())),
+                "late reply overwrote blocked stage");
     }
 
     private void interruption() {
@@ -346,7 +425,10 @@ public final class OrchestrationTest {
         try {
             check(entered.await(5, TimeUnit.SECONDS), "pool never started");
             workers.submit(() -> {});
-            expect(service(catalogue, generator, checker).run(CHOICE, BUDGET, () -> false), Event.UNAVAILABLE);
+            var samples = new ArrayList<Measurement>();
+            expect(measured(catalogue, generator, checker, samples).run(CHOICE, BUDGET, () -> false), Event.UNAVAILABLE);
+            check(samples.equals(List.of(new Measurement(Stage.WORKER, StageResult.REJECTED, 0))),
+                    "rejected dispatch reported work");
         } finally {
             release.countDown();
         }

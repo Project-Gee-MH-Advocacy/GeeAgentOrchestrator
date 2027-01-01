@@ -131,6 +131,19 @@ A remote operation already accepted may still finish. A new paid request require
 Keep it an in-memory increment. Export aggregates off the request thread. Counter exceptions cannot trigger another
 model call. Keep these service events separate from browser attempts. Do not log records, source IDs, text or raw errors.
 
+An observer can also override `Metrics.measure(stage, result, elapsedNanos)`.
+Existing event-only observers need no changes. The caller reports up to five steps just before
+the ending. Worker time runs from submission to entry. Lookup and its one optional retry are
+separate reads, excluding backoff. Draft and check include their local validation.
+Only entered steps produce samples. A rejected submission reports a worker rejection.
+
+An explicit negative verdict is `REJECTED`. Missing or inconsistent proof is `INVALID`.
+An adapter error is `FAILED`. When a deadline or cancellation cuts a step short, the caller
+freezes that step as `TIMED_OUT` or `STOPPED` before a late reply can change it.
+The [timing tests](src/test/java/com/projectgee/orchestration/OrchestrationTest.java)
+cover elapsed times, refused submissions, observer failure and a blocked generator.
+To stop consuming these samples, keep only the original `emit` callback.
+
 To change a limit, update [Contracts](src/main/java/com/projectgee/orchestration/Contracts.java), add passing and
 failing boundary cases and run the suite. Verify the caller, prompt edition and checker together before release.
 On regressions, disable the optional path, restore the previous compatible revisions and rerun the synthetic trace.
