@@ -8,7 +8,7 @@ control of the prepared guidance.
 
 [What happens after Send](#1-what-happens-after-send) · [Run the checks](#2-run-the-checks) ·
 [Java contract](#3-java-contract) · [Failure and recovery](#4-failure-and-recovery) ·
-[Engineering standards](https://github.com/Project-Gee-MH-Advocacy/GeeTechnicalDocumentation/blob/main/standards/engineering.md)
+[Engineering standards](https://github.com/Project-Gee-MH-Advocacy/GeeTechnicalDocumentation/blob/main/documentation/standards/engineering.md)
 
 > **Local verification** · Run `bash scripts/test.sh` with JDK 21.
 >
