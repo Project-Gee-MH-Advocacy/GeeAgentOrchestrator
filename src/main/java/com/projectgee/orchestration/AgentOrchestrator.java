@@ -8,6 +8,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -18,6 +19,9 @@ import java.util.function.LongSupplier;
 /** Coordinates one confirmed request. Share only when all adapters are thread-safe. */
 public final class AgentOrchestrator {
     public enum Event { STARTED, READY, UNAVAILABLE, TIMED_OUT, CANCELLED, INTERRUPTED }
+
+    public enum Stage { WORKER, LOOKUP, RETRY, DRAFT, CHECK }
+    public enum StageResult { OK, REJECTED, INVALID, FAILED, TIMED_OUT, STOPPED }
 
     /** The caller confirms the selection, checks the topic mapping and retains the count preference. */
     public record Selection(int intent, List<Integer> topics, String style, String edition) {
@@ -81,6 +85,9 @@ public final class AgentOrchestrator {
     public interface Metrics {
         /** Increment a service counter synchronously in memory. Never perform I/O or wait for a flush. */
         void emit(Event event);
+
+        /** Optional numeric diagnostics on the caller thread, just before the terminal event. */
+        default void measure(Stage stage, StageResult result, long elapsedNanos) {}
     }
 
     /** Signals a retryable read of a local catalogue. Other failures are terminal. */
@@ -129,13 +136,15 @@ public final class AgentOrchestrator {
      */
     public Result run(Selection selection, Duration budget, BooleanSupplier cancelled) {
         long start = nanoTime.getAsLong();
+        var timing = new StageTiming(nanoTime);
         emit(Event.STARTED);
         Result result;
         try {
             RequestBudget clock = new RequestBudget(start, budget, nanoTime, cancelled);
             clock.remaining();
+            timing.deadline(start + budget.toNanos());
             result = Contracts.valid(selection)
-                    ? execute(selection, clock)
+                    ? execute(selection, clock, timing)
                     : Result.fallback(Event.UNAVAILABLE);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
@@ -145,13 +154,24 @@ public final class AgentOrchestrator {
         } catch (TimeoutException | RuntimeException rejected) {
             result = failure(rejected);
         }
+        timing.report(result.outcome(), metrics);
         emit(result.outcome());
         return result;
     }
 
-    private Result execute(Selection selection, RequestBudget clock)
+    private Result execute(Selection selection, RequestBudget clock, StageTiming timing)
             throws InterruptedException, ExecutionException, TimeoutException {
-        Future<Result> task = workers.submit(() -> evaluate(selection, clock));
+        timing.begin(Stage.WORKER);
+        Future<Result> task;
+        try {
+            task = workers.submit(() -> {
+                timing.end(StageResult.OK);
+                return evaluate(selection, clock, timing);
+            });
+        } catch (RejectedExecutionException rejected) {
+            timing.end(StageResult.REJECTED);
+            throw rejected;
+        }
         try {
             Result result = clock.await(task);
             clock.remaining();
@@ -159,35 +179,52 @@ public final class AgentOrchestrator {
         } finally {
             // A client might ignore interruption. The closed budget also gates all later stages.
             clock.close();
+            timing.seal();
             task.cancel(true);
         }
     }
 
-    private Result evaluate(Selection selection, RequestBudget clock) throws Exception {
-        List<Passage> evidence = lookup(selection, clock);
-        if (!Contracts.matches(selection, evidence)) {
+    private Result evaluate(Selection selection, RequestBudget clock, StageTiming timing) throws Exception {
+        List<Passage> evidence = lookup(selection, clock, timing);
+        boolean current = Contracts.matches(selection, evidence);
+        timing.end(current ? StageResult.OK : StageResult.INVALID);
+        if (!current) {
             return Result.fallback(Event.UNAVAILABLE);
         }
-        Draft draft = generator.generate(selection, evidence, clock.remaining());
-        if (!Contracts.cites(draft, evidence)) {
+        Duration remaining = clock.remaining();
+        timing.begin(Stage.DRAFT);
+        Draft draft = generator.generate(selection, evidence, remaining);
+        boolean cited = Contracts.cites(draft, evidence);
+        timing.end(cited ? StageResult.OK : StageResult.INVALID);
+        if (!cited) {
             return Result.fallback(Event.UNAVAILABLE);
         }
-        Verdict verdict = checker.verify(selection, evidence, draft, clock.remaining());
-        return Contracts.covers(verdict, draft, evidence)
+        remaining = clock.remaining();
+        timing.begin(Stage.CHECK);
+        Verdict verdict = checker.verify(selection, evidence, draft, remaining);
+        boolean covered = Contracts.covers(verdict, draft, evidence);
+        timing.end(covered ? StageResult.OK : verdict != null && !verdict.accepted()
+                ? StageResult.REJECTED : StageResult.INVALID);
+        return covered
                 ? new Result(Event.READY, draft, verdict)
                 : Result.fallback(Event.UNAVAILABLE);
     }
 
-    private List<Passage> lookup(Selection selection, RequestBudget clock) throws Exception {
+    private List<Passage> lookup(Selection selection, RequestBudget clock, StageTiming timing) throws Exception {
+        Duration remaining = clock.remaining();
+        timing.begin(Stage.LOOKUP);
         try {
-            return List.copyOf(catalogue.lookup(selection, clock.remaining()));
+            return List.copyOf(catalogue.lookup(selection, remaining));
         } catch (TransientCatalogueException transientRead) {
+            timing.end(StageResult.FAILED);
             Duration delay = Duration.ofMillis(ThreadLocalRandom.current().nextLong(5, 16));
             if (clock.remaining().compareTo(delay) <= 0) {
                 throw transientRead;
             }
             TimeUnit.NANOSECONDS.sleep(delay.toNanos());
-            return List.copyOf(catalogue.lookup(selection, clock.remaining()));
+            remaining = clock.remaining();
+            timing.begin(Stage.RETRY);
+            return List.copyOf(catalogue.lookup(selection, remaining));
         }
     }
 
