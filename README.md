@@ -6,8 +6,9 @@ Run one Java 21 answer attempt under a single deadline. The orchestrator coordin
 and verification. Only `READY` includes a draft and verdict. Every other outcome leaves the caller in
 control of the prepared guidance.
 
-[Run the checks](#2-run-the-checks) · [Java contract](#3-java-contract) ·
-[Failure and recovery](#4-failure-and-recovery) · [Engineering standards](https://github.com/Project-Gee-MH-Advocacy/GeeTechnicalDocumentation/blob/main/standards/engineering.md)
+[What happens after Send](#1-what-happens-after-send) · [Run the checks](#2-run-the-checks) ·
+[Java contract](#3-java-contract) · [Failure and recovery](#4-failure-and-recovery) ·
+[Engineering standards](https://github.com/Project-Gee-MH-Advocacy/GeeTechnicalDocumentation/blob/main/standards/engineering.md)
 
 > **Local verification** · Run `bash scripts/test.sh` with JDK 21.
 >
