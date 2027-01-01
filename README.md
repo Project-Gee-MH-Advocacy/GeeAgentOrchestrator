@@ -54,12 +54,14 @@ generation and checking together. Cancellation and timeout apply at every stage.
 
 ### Who decides whether the draft can leave the service?
 
-| Boundary | Decision |
-| --- | --- |
-| Private `GeeRpcFormat` v1 | Does the decoded message match the expected schema? A valid audit may reject a claim. |
-| Private `GeeAgentBusinessLogicImpl` | Which prompt and cited originals should the reviewer see? It passes all retrieved evidence to the Fact Checker. |
-| [Fact Checker](https://github.com/Project-Gee-MH-Advocacy/GeeAgentFactChecker) | Does the original edition support each claim, including numbers and conditions? |
-| This coordinator | Do the proof references cover exactly the citations, with time remaining and the request still active? |
+- **Boundary** — Private `GeeRpcFormat` v1
+  - **Decision** — Does the decoded message match the expected schema? A valid audit may reject a claim.
+- **Boundary** — Private `GeeAgentBusinessLogicImpl`
+  - **Decision** — Which prompt and cited originals should the reviewer see? It passes all retrieved evidence to the Fact Checker.
+- **Boundary** — [Fact Checker](https://github.com/Project-Gee-MH-Advocacy/GeeAgentFactChecker)
+  - **Decision** — Does the original edition support each claim, including numbers and conditions?
+- **Boundary** — This coordinator
+  - **Decision** — Do the proof references cover exactly the citations, with time remaining and the request still active?
 
 The caller maps events to [service counters](https://github.com/Project-Gee-MH-Advocacy/GeeAgentTelemetry).
 This library uses Java records and callbacks. Its standalone tests require no private packages,
@@ -96,14 +98,18 @@ The public types are nested under `com.projectgee.orchestration.AgentOrchestrato
 dedicated to these calls. `newWorkers(n)` allows n running tasks and n queued tasks. The owner must shut it down.
 Call `run` from a separate thread. Inline executors, caller-runs policies and silent task rejection can violate deadlines.
 
-| Input        | Contract                                                                                                                                                                                                         |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Selection    | Intent 0–8, one to eight distinct topic codes from 0–9999, style `next`, `plain`, `words` or `written`, edition up to 64 characters. Check code membership in the caller.                                        |
-| Catalogue    | Resolve current approved local evidence only. Return one to 128 unique passages from up to seven sources. Each ID combines a source key and positive passage number. Each text is at most 720 Java string units. |
-| Generator    | Draft one to twelve nonblank segments, at most 580 units joined with spaces. Supply a question ending in `?` within 195 units and one to three distinct source keys.                                             |
-| Checker      | Verify each segment, qualifications, conflicts, numbers and suggestion safety independently. Accept only fully supported drafts. Return one to twelve factual claims and the proof IDs for all cited sources.    |
-| Budget       | Positive `Duration` representable in nanoseconds. Adapters receive the time left and must set their client timeouts accordingly.                                                                                 |
-| Cancellation | A nonblocking, thread-safe `BooleanSupplier` that stays true after cancellation. The coordinator checks before each dependency, during waits and before returning.                                               |
+- **Input** — Selection
+  - **Contract** — Intent 0–8, one to eight distinct topic codes from 0–9999, style `next`, `plain`, `words` or `written`, edition up to 64 characters. Check code membership in the caller.
+- **Input** — Catalogue
+  - **Contract** — Resolve current approved local evidence only. Return one to 128 unique passages from up to seven sources. Each ID combines a source key and positive passage number. Each text is at most 720 Java string units.
+- **Input** — Generator
+  - **Contract** — Draft one to twelve nonblank segments, at most 580 units joined with spaces. Supply a question ending in `?` within 195 units and one to three distinct source keys.
+- **Input** — Checker
+  - **Contract** — Verify each segment, qualifications, conflicts, numbers and suggestion safety independently. Accept only fully supported drafts. Return one to twelve factual claims and the proof IDs for all cited sources.
+- **Input** — Budget
+  - **Contract** — Positive `Duration` representable in nanoseconds. Adapters receive the time left and must set their client timeouts accordingly.
+- **Input** — Cancellation
+  - **Contract** — A nonblocking, thread-safe `BooleanSupplier` that stays true after cancellation. The coordinator checks before each dependency, during waits and before returning.
 
 Collection arguments must be non-null and contain no null elements. Records defensively copy these values.
 Validate decoded sizes before constructing records. The checker owns the content decision. The coordinator checks
@@ -114,13 +120,21 @@ the verdict shape and evidence references. A caller must still reject a result f
 If a worker fails during a poll, the caller checks for interruption, cancellation and an expired deadline
 in that order before classifying the adapter failure. Fatal JVM errors still propagate.
 
-| Result        | Cause                                                                       | Caller action                                                         |
-| ------------- | --------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| `READY`       | The accepted verdict covers all citations.                                  | Deliver the draft and proof only to the current request.              |
-| `UNAVAILABLE` | Invalid selection, busy executor, dependency failure or unsupported answer. | Keep prepared help. Review invalid input, capacity or source edition. |
-| `TIMED_OUT`   | The overall deadline or a dependency timeout expires.                       | Discard the late reply.                                               |
-| `CANCELLED`   | The cancellation signal fires or a future is cancelled.                     | Leave the cleared request closed.                                     |
-| `INTERRUPTED` | The caller or an adapter is interrupted.                                    | Stop work. Caller interruption preserves the thread flag.             |
+- **Result** — `READY`
+  - **Cause** — The accepted verdict covers all citations.
+  - **Caller action** — Deliver the draft and proof only to the current request.
+- **Result** — `UNAVAILABLE`
+  - **Cause** — Invalid selection, busy executor, dependency failure or unsupported answer.
+  - **Caller action** — Keep prepared help. Review invalid input, capacity or source edition.
+- **Result** — `TIMED_OUT`
+  - **Cause** — The overall deadline or a dependency timeout expires.
+  - **Caller action** — Discard the late reply.
+- **Result** — `CANCELLED`
+  - **Cause** — The cancellation signal fires or a future is cancelled.
+  - **Caller action** — Leave the cleared request closed.
+- **Result** — `INTERRUPTED`
+  - **Cause** — The caller or an adapter is interrupted.
+  - **Caller action** — Stop work. Caller interruption preserves the thread flag.
 
 Only a local `TransientCatalogueException` permits one retry, with 5–15 ms of jitter when time permits.
 Generation and checking each run at most once. Disable redundant retries in external adapters.
