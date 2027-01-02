@@ -57,7 +57,7 @@ final class Contracts {
     static boolean covers(Verdict verdict, Draft draft, List<Passage> evidence) {
         if (verdict == null || !verdict.accepted() || verdict.totalClaims() < 1
                 || verdict.totalClaims() > MAX_CLAIMS || verdict.supportedClaims() != verdict.totalClaims()
-                || verdict.passageIds().isEmpty() || verdict.passageIds().size() > verdict.totalClaims()) {
+                || !unique(verdict.passageIds(), verdict.totalClaims())) {
             return false;
         }
         List<String> available = evidence.stream().map(Passage::id).toList();
