@@ -28,23 +28,34 @@ public final class AgentOrchestrator {
         public Selection {
             topics = List.copyOf(topics);
         }
+
+        @Override public final String toString() { return "Selection[redacted]"; }
     }
 
     /** An original reviewed passage, with a source key and one-based index such as GUIDE:1. */
-    public record Passage(String id, String edition, String text) {}
+    public record Passage(String id, String edition, String text) {
+        @Override public final String toString() { return "Passage[redacted]"; }
+    }
 
     public record Draft(List<String> segments, String ask, List<String> citations) {
         public Draft {
             segments = List.copyOf(segments);
             citations = List.copyOf(citations);
         }
+
+        @Override public final String toString() { return "Draft[redacted]"; }
     }
 
-    /** Evidence counts are for factual claims. The checker must independently validate the suggestion. */
+    /**
+     * Count factual claims and list each supporting passage ID once, even when claims share it.
+     * The checker must independently validate the suggestion.
+     */
     public record Verdict(boolean accepted, int supportedClaims, int totalClaims, List<String> passageIds) {
         public Verdict {
             passageIds = List.copyOf(passageIds);
         }
+
+        @Override public final String toString() { return "Verdict[redacted]"; }
     }
 
     /** Only READY contains a draft and verdict. All other outcomes leave prepared guidance intact. */
@@ -61,6 +72,8 @@ public final class AgentOrchestrator {
         static Result fallback(Event outcome) {
             return new Result(outcome, null, null);
         }
+
+        @Override public final String toString() { return "Result[" + outcome + "]"; }
     }
 
     @FunctionalInterface

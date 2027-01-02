@@ -54,6 +54,8 @@ public final class OrchestrationTest {
             suite.adapterFailures();
             contractLimits();
             suite.proofMustMatchCitations();
+            suite.proofIdsMustBeDistinct();
+            recordDiagnostics();
             suite.retryPolicy();
             suite.metricsFailure();
             suite.blockedWork(false);
@@ -352,6 +354,53 @@ public final class OrchestrationTest {
             var runner = service(lookup, generate, inconsistent);
             expect(runner.run(CHOICE, BUDGET, () -> false), Event.UNAVAILABLE);
         }
+    }
+
+    private void proofIdsMustBeDistinct() {
+        var choice = new Selection(1, List.of(1), "plain", "v1");
+        var passage = new Passage("LIB:1", "v1", "The library opens at noon. Entry is free.");
+        var draft = new Draft(List.of("The library opens at noon.", "Entry is free."), "Which day?", List.of("LIB"));
+        Catalogue lookup = (s, d) -> List.of(passage);
+        Generator generate = (s, e, d) -> draft;
+
+        // Two supported claims can share a single proof reference.
+        var shared = new Verdict(true, 2, 2, List.of("LIB:1"));
+        var result = service(lookup, generate, (s, e, a, d) -> shared).run(choice, BUDGET, () -> false);
+        check(result.equals(new Result(Event.READY, draft, shared)), "shared passage rejected");
+        check(events.equals(List.of(Event.STARTED, Event.READY)), "incorrect shared proof counters");
+        events.clear();
+
+        var originals = List.of(passage, new Passage("LIB:2", "v1", "Entry is free."));
+        var distinct = List.of("LIB:1", "LIB:2");
+        check(Contracts.covers(new Verdict(true, 2, 2, distinct), draft, originals), "same source rejected");
+        check(!Contracts.covers(new Verdict(true, 1, 1, distinct), draft, originals), "excess proof accepted");
+
+        for (String extra : List.of("LIB:1", "LIB:9")) {
+            var samples = new ArrayList<Measurement>();
+            var invalid = new Verdict(true, 2, 2, List.of("LIB:1", extra));
+            var runner = measured(lookup, generate, (s, e, a, d) -> invalid, samples);
+            expect(runner.run(choice, BUDGET, () -> false), Event.UNAVAILABLE);
+            check(samples.getLast().equals(new Measurement(Stage.CHECK, StageResult.INVALID, 0)),
+                    "duplicate or unknown proof misclassified");
+        }
+    }
+
+    private static void recordDiagnostics() {
+        var choice = new Selection(1, List.of(1), "plain", "synthetic-edition");
+        var passage = new Passage("SYNTHETIC:1", choice.edition(), "Synthetic evidence.");
+        var draft = new Draft(List.of("Synthetic answer."), "Synthetic question?", List.of("SYNTHETIC"));
+        var verdict = new Verdict(true, 1, 1, List.of(passage.id()));
+        var result = new Result(Event.READY, draft, verdict);
+        check(choice.toString().equals("Selection[redacted]"), "selection exposed");
+        check(passage.toString().equals("Passage[redacted]"), "passage exposed");
+        check(draft.toString().equals("Draft[redacted]"), "draft exposed");
+        check(verdict.toString().equals("Verdict[redacted]"), "proof exposed");
+        check(result.toString().equals("Result[READY]"), "answer exposed");
+        check(Result.fallback(Event.UNAVAILABLE).toString().equals("Result[UNAVAILABLE]"), "outcome lost");
+        check(passage.text().equals("Synthetic evidence.") && result.draft().ask().equals("Synthetic question?")
+                && result.draft().segments().equals(List.of("Synthetic answer."))
+                && result.verdict().passageIds().equals(List.of("SYNTHETIC:1")), "record contents changed");
+        check(!result.equals(new Result(Event.READY, DRAFT, PASS)), "redaction changed value equality");
     }
 
     private void retryPolicy() {
